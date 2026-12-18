@@ -1,76 +1,75 @@
-# FastReconnect Android — Starter v1
+# FastReconnect Android — Starter v2
 
 Android auto-reconnect mod for Minecraft Bedrock on LeviLauncher.
 Target: Minecraft 1.26.70.3, LeviLauncher Android 1.7.8, ARM64.
 
-> 老實講先：呢個係 Starter v1，唔係即裝即用嘅完成品。
-> 佢會編譯、會入 Game、會記 Config、會行 Reconnect 嘅狀態機，
-> 但係真正「斷線 → 熄畫面 → 重新連入伺服器」嗰一步，
-> 要對返 Minecraft 1.26.70 嘅 Signature 先做到，呢個版本留咗 TODO 位俾你 / 我之後補。
+> 老實講先：v2 係一條完整、可測試嘅 pipeline，但係**未做到真正自動重連**。
+> 佢做到：Hook `ClientInstance::update`、每 tick 檢查係咪喺世界入面、
+> 偵測到由「喺世界」變「唔喺世界」嗰陣排程重試、等 `delaySeconds`、
+> 然後 log 返「本來會連去邊」。
+> 佢做唔到：最後嗰下 `connectToThirdPartyServer(host, port)`——
+> 因為呢個函數喺 Android 1.26.70 搵唔到已驗證嘅 signature / vtable slot，
+> 我哋唔會估一個假地址上去。見下面「TODO-CONNECT」。
 
-## 呢個 Starter 做到咩
+## v2 做到咩（相對 v1 新加）
 
-- [x] 用官方 Template 結構，CMake + Preloader SDK 0.2.2
-- [x] `Config`: `enabled`, `delaySeconds` (預設 5.0), `maxAttempts` (預設 20), `reconnectOnKick`
-- [x] `ReconnectManager`: 純 C++ 狀態機，唔依賴 Minecraft 內部 header，所以一定編譯到
-  - 記低最後一個伺服器 (host / port / name)
-  - 斷線原因分類：自己離開、版本唔啱、被 Ban → 唔試；Kicked / Timeout / 網絡錯 → 試
-  - 計 Attempts，超過 `maxAttempts` 就停
-  - `scheduleAttempt()` + `tryConnect()` 骨架
-- [x] GitHub Actions 自動 Build `.levipack` (arm64-v8a)
-- [ ] TODO: Hook `ClientInstanceUpdate` / 斷線畫面 / `connectToThirdPartyServer`
-  - 參考 BedrockTools 做法：用 `pl::memory` + Signature Scan 搵 `libminecraftpe.so` 入面嘅 function
-  - 檔案：`src/mod/ReconnectManager.cpp` 入面 `// TODO(HOOK)` 嗰幾行
-  - 未搵到 1.26.70 啱用嘅 Signature 之前，唔好亂填，否則會閃退
+- [x] `ReconnectHooks`：用 `pl::memory::resolveSignature` +
+      `pl::memory::HookHandle` Hook `ClientInstance::update`
+      （BedrockTools 1.5.18 嘅 pattern，adjustment -36，見 `src/mod/Signatures.h`）。
+      搵唔到 / 對唔齊 / 裝唔到，個 Mod 照樣載入，唔會閃退。
+- [x] 每個 update 用 `ClientInstance::getLocalPlayer` 判斷係咪喺世界入面
+      （BedrockTools 1.5.18 嘅 pattern，adjustment 0）。
+      由「喺世界」變「唔喺世界」就當斷線，排程重試；
+      返入世界嗰陣 Attempts 歸零。
+- [x] Config 加咗 `lastServerHost` / `lastServerPort`：
+      喺 LeviLauncher 嘅 Mod 設定填你成日玩嗰個伺服器，
+      因為 Android 冇已驗證嘅方法自動記低最後伺服器。
+- [x] 成條 pipeline 嘅 log 接駁咗去 NativeMod logger，
+      用 `adb logcat` 睇到每一步。
+- [ ] TODO-CONNECT：真正連線嗰一步（見下）。
 
-## 點樣用（手機做到）
+## TODO-CONNECT（點解 v2 連唔到，v3 要搵咩）
 
-### 1. Upload 呢啲檔案去你個 Repo
+Windows 版 FastReconnect 係咁做（seetch/FastReconnect，commit 787dd0c）：
+1. Hook `ClientInstance::setGameConnectionInfo` 記低
+   `Social::GameConnectionInfo`（host / port / connection type）。
+2. Hook `ClientNetworkHandler::onDisconnect`、
+   `ClientInstance::flagDisconnectionAndNotify`（有 reason）去偵測斷線。
+3. 每次 `ClientInstance::update` 檢查：畫面名有冇 "disconnect" →
+   有就 `DisconnectScreenController::_processLeaveScreen()` 熄咗佢；
+   再檢查 `isLeaveGameDone() && isReadyToReconnect()`；
+   未 ready 就每 500ms 試一次，最多 40 次；
+   ready 先叫 `connectToThirdPartyServer(host, port)`。
 
-你個 Repo 已經係：https://github.com/hoyin666/fastreconnect-android
+Android 呢邊，上面第 1、2、3 步用到嘅函數，喺 BedrockTools 1.5.18
+成個 repo 用 code search 查過，**全部 0 結果**：
+`connectToThirdPartyServer`、`getScreenName`、`isLeaveGameDone`、
+`isReadyToReconnect`、`setGameConnectionInfo`、`GameConnectionInfo`、
+`ClientNetworkHandler::onDisconnect`、`flagDisconnectionAndNotify`、
+`DisconnectScreenController`。
+`connectToThirdPartyServer` 喺 LeviLamina Windows API 有
+（`$connectToThirdPartyServer(std::string const&, int)`），
+但係 Android 嗰邊嘅 vtable slot 係幾多，未驗證，唔可以估。
+`libminecraftpe.so` 係 stripped，`dlsym` 搵唔到佢。
 
-喺 GitHub 網頁：
-1. 入 Repo → `Add file` → `Upload files`
-2. Upload 呢個 Starter 入面嘅檔案，**覆蓋**原本同名檔案：
-   - `CMakeLists.txt` → 覆蓋
-   - `src/main.cpp` → 覆蓋
-   - `src/mod/Config.h` → 覆蓋
-   - `src/mod/Config.cpp` → 覆蓋
-   - `src/mod/FastReconnectMod.h` → 新增
-   - `src/mod/FastReconnectMod.cpp` → 新增
-   - `src/mod/ReconnectManager.h` → 新增
-   - `src/mod/ReconnectManager.cpp` → 新增
-   - `src/mod/ServerInfo.h` → 新增
-   - `.github/workflows/build.yml` → 覆蓋 (artifact 名改咗做 fastreconnect-android)
-3. **唔好刪**原本 Template 嘅檔案：
-   - `scripts/package.ps1` — 留返，Build 要用佢
-   - `src/config_generator.cpp` — 留返，生成 Config 用
-   - `manifest.json.in` — 留返
-   - `src/mod/MyMod.h` / `MyMod.cpp` — 可以刪，唔刪都得，但 CMake 已經唔再編佢哋
-4. Commit message 寫：`Starter v1: FastReconnect Android skeleton`
+所以 v3 嘅功課係：用 disassembler（Ghidra / IDA）對返 1.26.70.3 嘅
+`libminecraftpe.so`，搵 `connectToThirdPartyServer` 嘅 pattern 或者
+`ClientInstance` vtable 入面佢嘅 slot，再加埋分辨「自己離開」同
+「本地世界」嘅方法（v2 而家分唔到，見下「已知限制」）。
+搵到之前，唔好將 `kConnectFunctionAvailable` 改做 true。
 
-### 2. 等 GitHub Actions Build
+## 已知限制（v2 一定要知）
 
-1. 入 Repo → 上面 `Actions` Tab
-2. 撳最新嗰個 `Build` run，等佢變綠色 tick (第一次要幾分鐘，下載 SDK + NDK)
-3. 撳入去 → 最底 `Artifacts` → 下載 `fastreconnect-android`
-4. 解壓會得到 `fastreconnect-0.1.0-arm64-v8a.levipack`
-
-如果 Build 紅色失敗，撳入去睇 `Build packages` 嗰步嘅 Log，Copy 俾我睇。
-
-### 3. 匯入 LeviLauncher
-
-1. 將 `.levipack` 放落電話 `Download`
-2. 開 LeviLauncher → Mods → `Add Mod` → 揀個 `.levipack`
-3. 見到 `FastReconnect Android 0.1.0`，Enabled 打勾
-4. 經 LeviLauncher 開 Minecraft，入單人世界試下唔閃退
-5. 睇 Log (如果識用 adb)：`adb logcat | Select-String "FastReconnect"`，應該見到 `Loaded FastReconnect Android` 同 `Config message`
-
-### 4. 測試斷線 (v1 預期結果)
-
-- v1 係唔會自動重連，因為 Hook 位仲係 TODO。
-- 預期：入 Game 唔閃退，Mod 有出現，Config 可以喺 LeviLauncher 改 `delaySeconds` / `maxAttempts`。
-- 如果做到呢步，Starter 已經成功，下一步先係補 Hook。
+- **分唔到自己離開 vs 被 kick**：冇 `DisconnectFailReason` 來源，
+  斷線原因永遠係 Unknown。`reconnectOnKick` 喺 v2 未能完全做到。
+- **分唔到伺服器世界 vs 本地世界**：`localPlayer` 喺本地世界都有。
+  v2 唔會誤連（因為根本冇連線 call），但係 v3 補返連線之前，
+  一定要先解決呢點，否則玩完本地世界退出都會自動連去伺服器。
+- **目標伺服器要手動填**：`lastServerHost` 留空，斷線嗰陣唔會試，
+  只會 log 一句提你去設定。
+- **兩條 pattern 喺 1.26.70.3 係咪唯一匹配，未驗證**：
+  我哋冇 .so 檔喺手，驗證唔到。Hook 裝唔到嗰陣 log 會講明，
+  個 Mod 照載入，唔會閃退。
 
 ## Config 預設值
 
@@ -80,40 +79,102 @@ Target: Minecraft 1.26.70.3, LeviLauncher Android 1.7.8, ARM64.
   "enabled": true,
   "delaySeconds": 5.0,
   "maxAttempts": 20,
-  "reconnectOnKick": true
+  "reconnectOnKick": true,
+  "lastServerHost": "",
+  "lastServerPort": 19132
 }
 ```
 
-`delaySeconds 5.0` + `maxAttempts 20` = 最多等 100 秒，啱伺服器重開。
-如果伺服器重開要 2 分鐘以上，喺 LeviLauncher 改 `maxAttempts` 做 30。
+## 點樣用（手機做到）
+
+### 1. Upload 呢啲檔案去你個 Repo
+
+你個 Repo 已經係：https://github.com/hoyin666/fastreconnect-android
+
+Upload 呢個 v2 入面嘅檔案，**覆蓋**原本同名檔案：
+- `CMakeLists.txt` → 覆蓋（版本改做 0.2.0）
+- `src/main.cpp` → 覆蓋（同 v1 一樣）
+- `src/mod/Config.h` → 覆蓋（加咗 lastServerHost / lastServerPort）
+- `src/mod/Config.cpp` → 覆蓋（同 v1 一樣）
+- `src/mod/FastReconnectMod.h` → 覆蓋（同 v1 一樣）
+- `src/mod/FastReconnectMod.cpp` → 覆蓋（裝 Hook + 接駁 log）
+- `src/mod/ReconnectManager.h` → 覆蓋（v2 狀態機）
+- `src/mod/ReconnectManager.cpp` → 覆蓋（v2 狀態機）
+- `src/mod/ServerInfo.h` → 覆蓋（同 v1 一樣）
+- `src/mod/Signatures.h` → **新增**（已驗證嘅 pattern）
+- `src/mod/ReconnectHooks.h` → **新增**
+- `src/mod/ReconnectHooks.cpp` → **新增**
+- `.github/workflows/build.yml` → 覆蓋（已經係 v4，唔好倒退返 v3）
+
+**唔好刪**原本 Template 嘅檔案：
+- `scripts/package.ps1`、`src/config_generator.cpp`、`manifest.json.in`
+- `src/mod/MyMod.h` / `MyMod.cpp` — 可以刪，唔刪都得，CMake 已經唔再編佢哋
+
+### 2. 設定目標伺服器
+
+Build 綠色、匯入之後，喺 LeviLauncher 嘅 Mod 設定入面：
+1. 搵 `FastReconnect Android` → 設定
+2. `Server host` 填你成日玩嗰個伺服器，例：`play.example.com`
+3. `Server port` 填 `19132`（唔係就改返啱）
+4. 唔填 = 斷線嗰陣唔會試
+
+### 3. 等 GitHub Actions Build
+
+同 v1 一樣：入 Repo → `Actions` Tab → 撳最新嗰個 `Build` run，
+等佢變綠色 → 最底 `Artifacts` 下載 `fastreconnect-android` →
+解壓攞 `.levipack` → LeviLauncher → Mods → `Add Mod` 匯入。
+
+如果 Build 紅色，撳入去睇 `Build packages` 嗰步嘅 Log，Copy 俾我睇。
+
+## 點樣測試（v2 預期結果）
+
+用 `adb logcat` 睇 Mod 嘅 log（電話接電腦，或者用有 logcat 嘅工具）：
+
+```
+adb logcat | grep -i fastreconnect
+```
+
+1. **入單人世界，唔閃退**：應該見到
+   `FastReconnect: ClientInstanceUpdate hook installed`
+   （如果見到 `... signature not found ... hooks disabled`，
+   即係兩條 pattern 喺 1.26.70.3 match 唔到，要停低，唔好估住改——
+   將成句 log 抄返俾我。）
+2. **入你設定咗嗰個伺服器，玩一陣，之後等伺服器重開 / 斷線**：
+   預期大約 `delaySeconds`（預設 5 秒）之後見到：
+   `FastReconnect: disconnected (reason: unknown on Android), reconnecting in 5.0s ...`
+   再之後見到：
+   `FastReconnect: would reconnect to <host>:<port> (...) but connectToThirdPartyServer
+   is not resolved on Android yet (TODO-CONNECT). Auto-reconnect stops here.`
+   呢句就係 v2 嘅終點——證明成條 pipeline 行到去最後一步，
+   只係差個連線函數。
+3. **自己撳離開伺服器**：都會見到上面同一句（因為 v2 分唔到原因）。
+   呢個係已知限制，唔係 bug，v3 先處理。
 
 ## 檔案一覽
 
 ```
 .
-├── CMakeLists.txt
-├── README.md (呢個檔案)
-├── .github/workflows/build.yml
+├── CMakeLists.txt            # 0.2.0，加咗 ReconnectHooks.cpp
+├── README.md                 # 呢個檔案
+├── RESEARCH.md               # 研究筆記：每個來源、每個未解決位
+├── .github/workflows/build.yml  # setup-android@v4（唔好倒退返 v3）
 └── src/
-    ├── main.cpp
+    ├── main.cpp              # 同 v1 一樣
     └── mod/
-        ├── Config.h
-        ├── Config.cpp
-        ├── FastReconnectMod.h
-        ├── FastReconnectMod.cpp
-        ├── ReconnectManager.h
-        ├── ReconnectManager.cpp
-        └── ServerInfo.h
+        ├── Config.h          # 加咗 lastServerHost / lastServerPort
+        ├── Config.cpp        # 同 v1 一樣
+        ├── FastReconnectMod.h    # 同 v1 一樣
+        ├── FastReconnectMod.cpp  # 裝 Hook、接駁 log、讀 Config 目標伺服器
+        ├── ReconnectManager.h    # v2 狀態機
+        ├── ReconnectManager.cpp  # v2 狀態機 + TODO-CONNECT
+        ├── ReconnectHooks.h      # 新增：Hook 裝拆
+        ├── ReconnectHooks.cpp    # 新增：resolve + HookHandle + detour
+        ├── Signatures.h          # 新增：已驗證 pattern（附來源）
+        └── ServerInfo.h          # 同 v1 一樣
 ```
-
-## 下一步 (v2)
-
-1. 搵 BedrockTools `Signatures.hpp` 入面 `ClientInstanceUpdate`、`connectToThirdPartyServer`、`getScreenName` 喺 1.26.70 嘅 Pattern
-2. 用 `pl::memory::Hook` + Signature Scan 接駁 `ReconnectManager::onDisconnect()` / `onClientUpdate()`
-3. 喺單人世界 + 自己伺服器試斷線 → 自動重連
 
 ## 安全提醒
 
-- 只連第三方伺服器，唔連本地世界。
+- 只連第三方伺服器，唔連本地世界（v2 根本未連）。
 - 有啲伺服器唔准用改過嘅客戶端，自動重連有機會被當自動化，用之前睇服規。
 - 唔好將 Windows 版 FastReconnect 嘅 `.dll` / `.zip` 改名當 `.so` 用，Android 用唔到。
