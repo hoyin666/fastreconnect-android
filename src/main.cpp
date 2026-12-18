@@ -1,7 +1,5 @@
-#include <pl/Mod.hpp>
-
 #include "mod/FastReconnectMod.h"
 
-using namespace fastreconnect;
+#include <pl/Mod.hpp>
 
-PL_REGISTER_MOD(FastReconnectMod, instance());
+PL_REGISTER_MOD(fastreconnect::FastReconnectMod, fastreconnect::FastReconnectMod::instance());
