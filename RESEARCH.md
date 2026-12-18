@@ -180,3 +180,115 @@ Signature.cpp `22010e3c`）
    唯一已知嘅 Build 變數：`src/config_generator.cpp` 係 Template 原本嘅檔，
    編 Config 嗰陣會編埋新加嘅 field——v1 嗰陣已經係咁行，唔係新風險。
    （`build.yml` 已經係 `setup-android@v4`，唔好倒退返 v3，否則重演 Build #11。）
+
+## 7. v2.1：v2 實測失敗嘅根本原因（2026-12-19）
+
+### 實測結果
+用戶 Logcat（2026-12-19 07:30 HKT，Minecraft 1.26.70.3，Build #16 commit `3aad355`）：
+- Mod 已載入，v2，`delay=5s maxAttempts=20 target=<not configured>:19132`
+- `FastReconnect: ClientInstanceGetLocalPlayer signature not found, hooks disabled (mod still loaded)`
+- `FastReconnect Android running without hooks`
+- 冇出現 `ClientInstanceUpdate signature not found`——update 嗰條 resolve 到。
+
+### 根本原因：抄漏一個 `?`，唔係遊戲版本問題
+用程式逐個 token 對返 BedrockTools 原檔（`QYCottage/BedrockTools`，
+`src/sdk/memory/Signatures.cpp`，commit `590e49e76baca84b993c681a6ce2b55f7b777ed9`）：
+- v2 嘅 `ClientInstanceGetLocalPlayer` pattern 得 **127 個 token**，原檔係 **128 個**。
+- 唯一差別：原檔第 65 個 token（index 64）係一個 `?`，喺 `52` 後面嗰組
+  （原檔 8 個 `?` 先到 `E0 03 1F AA`，v2 得 7 個）。之後所有固定 byte
+  全部錯位一個 byte，`resolveSignature` 永遠返 0，無論遊戲係邊個版本。
+- `ClientInstanceUpdate` 嗰條對過係逐字相同（24 個 token），所以佢 resolve 到，
+  同實測 log 一致。
+- 驗證方法：將 v2.1 `Signatures.h` 入面兩條 pattern 用 C++ 字串串接規則
+  還原，再同原檔逐個 token 比對，兩條都係逐字相同（GetLocalPlayer 128、
+  Update 24，長度 % 4 == 0）。v2 舊檔做同一個檢查，GetLocalPlayer 係 127，
+  唔 match——呢個就係 control，證明檢查方法本身有效。
+
+### 逐版對照：條 pattern 喺 26.70 → 26.71 之間有冇改過
+對返 `Signatures.cpp` 五個 commit（全部經 GitHub connector 唯讀工具讀返）：
+- `6994a1f`「feat: add support for 26.70」（2026-12-09）
+- `16c0191`（1.5.16，2026-12-09）
+- `4e44324`（2026-12-11，26.71 之前）
+- `80e0a57`「feat: add support for 26.71」（2026-12-18）
+- `590e49e`（1.5.18，2026-12-18）
+- `ClientInstanceGetLocalPlayer` 條 pattern 五個版本**完全一樣**。
+  所以「1.5.18 轉咗去 26.71，pattern 唔啱 26.70.3」呢個假設係錯嘅，
+  RESEARCH.md 第 6 節第 3 點嗰個擔心可以收回。
+- `ClientInstanceUpdate` 嗰條喺 `4e44324` 嗰陣由長版
+  （`"? ? ? FC ? ? ? A9 … ? ? ? D1 59 D0 3B D5 …"`）改做而家嘅短版
+  （`"59 D0 3B D5 ? ? ? 52 …"`，adjustment -36）；v2 用嘅係改咗之後嘅短版，
+  同實測「update resolve 到」一致。
+- 截至 2026-12-19，BedrockTools main 嘅最新 commit 仍然係 `590e49e`，
+  冇更新版 pattern 可以跟。
+
+### 點解 Preloader 返 0，而唔係 match 錯位
+- Preloader 0.2.2 `src/pl/memory/Signature.cpp`：`resolveSignature` 係
+  anchor-based 全文掃描，`matchesPatternAt` 要所有固定 byte 逐個對上，
+  有一個 byte 錯位就唔 match；搵唔到返 0，唔會返一個錯嘅地址。
+  所以 v2 嗰陣返 0 係預期之內，唔係 Preloader bug。
+- BedrockTools 自己嘅 scanner（`src/sdk/memory/Signatures.cpp` 嘅 `Scan`）
+  做法唔同：只掃 PT_LOAD + PF_X|PF_R 段，用第一個完全固定嘅 4-byte word
+  做 anchor，而且**一個 pattern match 多過一次就會當 duplicate、返 0**。
+  呢個分別喺今次唔係原因，但係將來如果 Preloader 搵到、BedrockTools 搵唔到
+  （或者相反），要先諗呢個分別。
+
+### v2.1 改咗咩
+- `src/mod/Signatures.h`：補返嗰個 `?`（淨係呢一個 token），加咗上面呢段註解。
+- `CMakeLists.txt`：`MOD_VERSION` 0.2.0 → 0.2.1。
+- `README.md` / `RESEARCH.md`：講清楚 v2.1 係乜、點解改、點樣測試。
+- 其他檔案同 v2 逐字相同（`diff -r starter-v2 starter-v2.1` 只有
+  `Signatures.h`、`CMakeLists.txt`、`README.md`、`RESEARCH.md` 四個檔唔同，
+  其中 Code 層面只有 `Signatures.h` 一個 token）。
+
+### 查過、但 v2.1 冇用嘅替代方法（留返做後備）
+全部有來源，唔係估出嚟；唔用嘅原因係：而家已經搵到真正原因，唔需要
+一次過加多幾個未測試嘅變數，否則下次測試結果會分唔清邊個方法生效。
+1. **`ClientInstance::getRegion()`**（BedrockTools `Signatures.cpp`，590e49e，
+   76 個 token）：同 GetLocalPlayer 頭 71 個 token 完全相同，第 72 個起
+   分叉（`B4 ? ? ? F9` vs `E0 03 1F AA …`）。如果 GetLocalPlayer 喺
+   1.26.70.3 嘅失敗位係喺第 72 個 token 之後，GetRegion 有機會 match 到；
+   如果失敗位喺頭 71 個，佢都會失敗。`region()` 返 `BlockSource*`，
+   BedrockTools `lightoverlay.cpp` 喺世界入面先會用佢，但係未有來源證明
+   佢喺主畫面 / 斷線畫面一定返 null，所以唔可以直接當 in-world 判斷。
+2. **`ClientInstance::mLevelRenderer` field，offset `0x1D0`**
+   （BedrockTools `include/bedrocktools/sdk/offsets/Core.hpp`，590e49e；
+   由 `6994a1f` 加 26.70 支援嗰陣到而家完全冇改過）。
+   `ClientInstance.hpp`：`levelRenderer()` 就係直接讀呢個 offset 嘅指標，
+   唔使任何 signature。LevelRenderer 係每個世界嘅渲染物件，主畫面
+   理論上應該係 null，但係未有來源證明佢喺離開世界嗰刻即刻變 null
+   （有機會滯留），所以用佢做唯一判斷有機會漏咗斷線（偵測唔到，
+   唔係誤連，方向係安全嗰邊，但係會令測試唔準）。
+3. **vtable patching `ClientInstance::update`**
+   （BedrockTools `src/core/GameHooks.cpp` `hookClientUpdate()`，590e49e）：
+   用 `ClientInstanceVtableAddress` pattern 搵 vtable，再用
+   `UpdateSlot = 11`（`Core.hpp`，`4e44324` 之後先加，之前冇呢個常數）
+   換走 slot。BedrockTools 對 update 偏好呢個做法，signature hook 係後備。
+   v2 / v2.1 用 inline hook（Preloader `HookHandle`，文件標準做法）。
+   如果 v2.1 出 `hook installed` 但係入世界之後完全冇斷線偵測 log，
+   先至值得試轉 vtable——而家未有證據話 inline hook 唔得，唔好預先轉。
+4. **GitHub 全站 code search `ClientInstanceGetLocalPlayer`**：85 個結果，
+   全部都係 BedrockTools 本身同我哋自己個 Repo（fork / copy），
+   冇第二個獨立來源有唔同嘅 pattern。所以「搵另一條已驗證 pattern」
+   呢條路係死路——唯一已驗證嘅 pattern 就係 BedrockTools 呢條，
+   而家 v2.1 已經係逐字相同。
+
+### 如果 v2.1 仲係失敗，應該點做
+- 如果仲係 `ClientInstanceGetLocalPlayer signature not found`：
+  即係條 pattern 真係唔啱 1.26.70.3（例如 1.26.70.3 呢個 patch 版改咗
+  呢個函數嘅中段）。下一步係上面第 1 / 2 項後備：先試 GetRegion
+  （76 token，短啲，失敗位可能喺佢範圍之外），再試 mLevelRenderer field
+  （0x1D0，唔使 signature），兩個都加埋詳細 log，睇邊個喺
+  1.26.70.3 準。唔好估新 pattern。
+- 如果出 `ClientInstanceUpdate hook installed` 但係入世界 / 斷線之後
+  完全冇後續 log：即係 inline hook 截唔到經 vtable 叫嘅 update，
+  試上面第 3 項 vtable patching。
+- 如果出 `hook installed` 又出到 `would reconnect to … (TODO-CONNECT)`：
+  v2.1 成功，成條 pipeline 通咗，剩低嘅就係 v3 嘅
+  `connectToThirdPartyServer`（要用 Ghidra / IDA 對 `libminecraftpe.so`
+  先搵到，手機做唔到）。
+
+### Build 預期
+- 應該過：Code 層面淨係改咗一個 pattern 字串入面一個 `?`，
+  冇改任何 API 呼叫、冇改結構；CMake 淨係改版本號。
+  唯一變數同 v2 一樣：`build.yml` 已經係 `setup-android@v4`，
+  Push 嗰陣唔好經 API 改 workflow 檔（Repo 上面已經係 v4，唔使改）。

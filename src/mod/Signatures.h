@@ -49,11 +49,17 @@ inline constexpr std::ptrdiff_t kClientInstanceUpdateAdjustment = -36;
 // ClientInstance::getLocalPlayer — BedrockTools 叫佢 ClientInstanceGetLocalPlayer。
 // 函數類型（BedrockTools include/bedrocktools/sdk/client/ClientInstance.hpp）：
 //   Player* (*)(ClientInstance*)；入咗世界就返 non-null，喺 Menu / 斷線畫面返 null。
-// 我哋用 void* 版，唔依賴 BedrockTools 嘅 Player 定義。
+// v2.1 修正（2026-12-19）：v2 抄呢條 pattern 嗰陣漏咗一個 "?"（BedrockTools
+// 原檔第 65 個 token，52 後面嗰組本來有 8 個 "?"，v2 得 7 個），
+// 成條 pattern 得 127 個 token，之後所有固定 byte 錯位一個 byte，
+// resolveSignature 永遠返 0——唔係遊戲版本問題，係抄寫錯。
+// v2.1 已用程式逐個 token 對返 BedrockTools 590e49e 原檔，
+// 而家係 128 個 token，同原檔逐字相同（見 RESEARCH.md 第 7 節）。
+// Update 嗰條 pattern 亦已同樣對過，v2 嗰陣已經係啱嘅。
 inline constexpr std::string_view kClientInstanceGetLocalPlayerPattern =
     "? ? ? D1 ? ? ? A9 ? ? ? F9 ? ? ? 91 53 D0 3B D5 E8 03 00 AA ? ? ? 91 ? ? ? "
     "F9 ? ? ? 91 ? ? ? F8 ? ? ? ? ? ? ? 91 ? ? ? ? ? ? ? 36 ? ? ? 91 ? ? ? 52 ? "
-    "? ? ? ? ? ? E0 03 1F AA ? ? ? F9 ? ? ? F8 1F 01 09 EB ? ? ? 54 ? ? ? A9 ? ? "
+    "? ? ? ? ? ? ? E0 03 1F AA ? ? ? F9 ? ? ? F8 1F 01 09 EB ? ? ? 54 ? ? ? A9 ? ? "
     "? F9 ? ? ? 91 C0 03 5F D6 ? ? ? ? C0 03 5F D6 C0 03 5F D6 ? ? ? A9 ? ? ? F9";
 inline constexpr std::ptrdiff_t kClientInstanceGetLocalPlayerAdjustment = 0;
 

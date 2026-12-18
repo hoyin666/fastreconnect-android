@@ -1,9 +1,18 @@
-# FastReconnect Android — Starter v2
+# FastReconnect Android — Starter v2.1
 
 Android auto-reconnect mod for Minecraft Bedrock on LeviLauncher.
 Target: Minecraft 1.26.70.3, LeviLauncher Android 1.7.8, ARM64.
 
-> 老實講先：v2 係一條完整、可測試嘅 pipeline，但係**未做到真正自動重連**。
+> ## v2.1 改咗咩（淨係呢樣）
+> v2 實測失敗：`ClientInstanceGetLocalPlayer signature not found, hooks disabled`。
+> 原因唔係遊戲版本，係 v2 抄 pattern 嗰陣**漏咗一個 `?`**——BedrockTools 原檔
+> 喺 `52` 後面有 8 個 `?` 先到 `E0`，v2 得 7 個，成條 pattern 得 127 個 token，
+> 之後所有固定 byte 錯位一個 byte，永遠 match 唔到。
+> v2.1 補返嗰個 `?`，用程式逐個 token 對返 BedrockTools 1.5.18
+> （commit `590e49e`）原檔，兩條 pattern 而家同原檔逐字相同（128 / 24 個 token）。
+> 除咗呢個修正同版本號 0.2.0 → 0.2.1，v2.1 同 v2 嘅 Code 完全一樣。
+>
+> 老實講先：v2.1 同 v2 一樣，係一條完整、可測試嘅 pipeline，但係**未做到真正自動重連**。
 > 佢做到：Hook `ClientInstance::update`、每 tick 檢查係咪喺世界入面、
 > 偵測到由「喺世界」變「唔喺世界」嗰陣排程重試、等 `delaySeconds`、
 > 然後 log 返「本來會連去邊」。
@@ -92,7 +101,7 @@ Android 呢邊，上面第 1、2、3 步用到嘅函數，喺 BedrockTools 1.5.1
 你個 Repo 已經係：https://github.com/hoyin666/fastreconnect-android
 
 Upload 呢個 v2 入面嘅檔案，**覆蓋**原本同名檔案：
-- `CMakeLists.txt` → 覆蓋（版本改做 0.2.0）
+- `CMakeLists.txt` → 覆蓋（版本改做 0.2.1）
 - `src/main.cpp` → 覆蓋（同 v1 一樣）
 - `src/mod/Config.h` → 覆蓋（加咗 lastServerHost / lastServerPort）
 - `src/mod/Config.cpp` → 覆蓋（同 v1 一樣）
@@ -126,9 +135,9 @@ Build 綠色、匯入之後，喺 LeviLauncher 嘅 Mod 設定入面：
 
 如果 Build 紅色，撳入去睇 `Build packages` 嗰步嘅 Log，Copy 俾我睇。
 
-## 點樣測試（v2 預期結果）
+## 點樣測試（v2.1 預期結果）
 
-用 `adb logcat` 睇 Mod 嘅 log（電話接電腦，或者用有 logcat 嘅工具）：
+用 LeviLauncher 內置 Logcat（或者 `adb logcat | grep -i fastreconnect`）：
 
 ```
 adb logcat | grep -i fastreconnect
@@ -136,9 +145,10 @@ adb logcat | grep -i fastreconnect
 
 1. **入單人世界，唔閃退**：應該見到
    `FastReconnect: ClientInstanceUpdate hook installed`
-   （如果見到 `... signature not found ... hooks disabled`，
-   即係兩條 pattern 喺 1.26.70.3 match 唔到，要停低，唔好估住改——
-   將成句 log 抄返俾我。）
+   （v2 嗰陣呢度出 `ClientInstanceGetLocalPlayer signature not found`，
+   係因為抄漏一個 `?`；v2.1 已經補返。
+   如果 v2.1 仲係見到同一句，即係條 pattern 真係唔啱 1.26.70.3，
+   要停低，將成句 log 抄返俾我，唔好估住改。）
 2. **入你設定咗嗰個伺服器，玩一陣，之後等伺服器重開 / 斷線**：
    預期大約 `delaySeconds`（預設 5 秒）之後見到：
    `FastReconnect: disconnected (reason: unknown on Android), reconnecting in 5.0s ...`
@@ -154,7 +164,7 @@ adb logcat | grep -i fastreconnect
 
 ```
 .
-├── CMakeLists.txt            # 0.2.0，加咗 ReconnectHooks.cpp
+├── CMakeLists.txt            # 0.2.1（v2.1 淨係改版本號 + Signatures.h 一個 "?"）
 ├── README.md                 # 呢個檔案
 ├── RESEARCH.md               # 研究筆記：每個來源、每個未解決位
 ├── .github/workflows/build.yml  # setup-android@v4（唔好倒退返 v3）
