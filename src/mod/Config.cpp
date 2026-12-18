@@ -1,9 +1,16 @@
 #include "mod/Config.h"
 
-namespace clange_me {
+#include <pl/Config.hpp>
 
-nlohmann::json makeDefaultConfigJson() { return pl::config::defaultJson(ModConfig{}); }
+namespace fastreconnect {
 
-nlohmann::json makeConfigSchemaJson() { return pl::config::schema(ModConfig{}); }
+nlohmann::json makeDefaultConfigJson() {
+    ModConfig defaults;
+    return pl::config::toJson(defaults);
+}
 
-} // namespace clange_me
+nlohmann::json makeConfigSchemaJson() {
+    return pl::config::makeSchemaJson<ModConfig>();
+}
+
+} // namespace fastreconnect
