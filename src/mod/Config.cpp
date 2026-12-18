@@ -4,13 +4,8 @@
 
 namespace fastreconnect {
 
-nlohmann::json makeDefaultConfigJson() {
-    ModConfig defaults;
-    return pl::config::toJson(defaults);
-}
+nlohmann::json makeDefaultConfigJson() { return pl::config::defaultJson(ModConfig{}); }
 
-nlohmann::json makeConfigSchemaJson() {
-    return pl::config::makeSchemaJson<ModConfig>();
-}
+nlohmann::json makeConfigSchemaJson() { return pl::config::schema(ModConfig{}); }
 
 } // namespace fastreconnect
