@@ -33,7 +33,10 @@ class ReconnectHooks {
 public:
     static ReconnectHooks& getInstance();
 
-    void setAnchors(Anchors const* anchors) { mAnchors = anchors; }
+    // 注意：呢個指標唔可以係 const——crossCheckUpdateAndLocalPlayer 喺
+    // cross-check 失敗嗰陣會將 anchors 打返落唔用（fail closed），即係會
+    // 改 mLoaded / mResolved，所以要用非 const 指標。
+    void setAnchors(Anchors* anchors) { mAnchors = anchors; }
 
     // 裝 Hook。成功返 true；搵唔到地址、對唔齊、裝唔到都返 false，
     // 但唔會令個 Mod 載入失敗（FastReconnectMod::enable 會繼續返 true）。
@@ -62,7 +65,7 @@ private:
     static bool clientUpdateDetour(void* clientInstance, bool first, bool second);
     static void requestLeaveGameDetour(void* clientInstance, bool switchScreen, bool second);
 
-    Anchors const* mAnchors = nullptr;
+    Anchors* mAnchors = nullptr;
     bool mInstalled = false;
     ClientInstanceUpdateFn mOriginalUpdate = nullptr;
     GetLocalPlayerFn mGetLocalPlayer = nullptr;

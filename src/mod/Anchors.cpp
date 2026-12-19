@@ -1,7 +1,6 @@
 #include "mod/Anchors.h"
 
 #include <dlfcn.h>
-#include <link.h>
 
 #include <algorithm>
 #include <cctype>
@@ -12,18 +11,34 @@
 namespace fastreconnect {
 namespace {
 
-// libminecraftpe.so 嘅 load bias（dlopen 返嚟嘅 link_map.l_addr）。
+// libminecraftpe.so 嘅 load bias。
+// 注意：Android bionic 冇 glibc 嘅 ::dlinfo / RTLD_DI_LINKMAP，唔可以用
+// link_map.l_addr 攞。改為由 /proc/self/maps 搵：第一個 PT_LOAD 段嘅 vaddr
+// 係 0，所以 libminecraftpe.so 映射入面最細嗰個起始地址就係 load bias。
 // 搵唔到就返 0。
 std::uintptr_t getMcpeLoadBias() {
-    void* handle = ::dlopen("libminecraftpe.so", RTLD_NOLOAD | RTLD_NOW);
-    if (handle == nullptr) {
-        return 0;
+    std::ifstream maps("/proc/self/maps");
+    std::string line;
+    std::uintptr_t lowest = 0;
+    while (std::getline(maps, line)) {
+        if (line.find("libminecraftpe.so") == std::string::npos) {
+            continue;
+        }
+        auto dash = line.find('-');
+        if (dash == std::string::npos) {
+            continue;
+        }
+        try {
+            auto begin = static_cast<std::uintptr_t>(
+                std::stoull(line.substr(0, dash), nullptr, 16));
+            if (lowest == 0 || begin < lowest) {
+                lowest = begin;
+            }
+        } catch (...) {
+            continue;
+        }
     }
-    link_map* lm = nullptr;
-    if (::dlinfo(handle, RTLD_DI_LINKMAP, &lm) != 0 || lm == nullptr) {
-        return 0;
-    }
-    return static_cast<std::uintptr_t>(lm->l_addr);
+    return lowest;
 }
 
 // 由 /proc/self/maps 搵 libminecraftpe.so 嘅可執行映射範圍。
