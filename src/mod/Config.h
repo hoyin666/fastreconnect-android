@@ -8,7 +8,7 @@
 namespace fastreconnect {
 
 struct ModConfig {
-    int version = 2;
+    int version = 3;
     bool enabled = true;
     // 斷線之後等幾多秒先試第一次。伺服器重開通常要 10-60 秒，
     // 設 5 秒係平衡：唔會即刻撞返去未開好嘅伺服器，唔會等太耐。
@@ -17,7 +17,9 @@ struct ModConfig {
     int maxAttempts = 20;
     // 被 Kick 都試唔試。true = 試，false = 只試 Timeout / 網絡錯。
     // 注意：Android 攞唔到真正嘅斷線原因，Hook 嗰條路永遠係 Unknown，
-    // 所以呢個設定喺 v2 未能完全做到（見 ReconnectManager 嘅註解）。
+    // 所以呢個設定喺 v3 仍然未能完全做到——v3 用畫面名去分
+    // 「伺服器斷連」同「自己離開」（見 ReconnectManager），
+    // 而唔係用真正嘅 DisconnectFailReason。
     bool reconnectOnKick = true;
     // 目標伺服器。v2 要手動填，因為 Android 冇已驗證嘅方法
     // 自動記低最後伺服器嘅 host / port（Windows 版係 Hook

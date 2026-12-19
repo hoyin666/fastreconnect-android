@@ -44,6 +44,30 @@ bool FastReconnectMod::load() {
     manager.setLogCallback([this](std::string const& message) {
         getSelf().getLogger().info("{}", message);
     });
+
+    // v3：讀 anchors.json（BeDD GameAnchors::toJson() 格式 + mcVersion）。
+    // 檔案放喺 config 目錄（同 config.json 一齊）。讀唔到 / 無效都唔係
+    // 致命錯：個 Mod 照樣載入，只係連線功能停用，行返 v2.1 模式。
+    // loadFromFile 會將詳細原因寫入 error，log 會講明。
+    std::string anchorsError;
+    std::filesystem::path anchorsPath = self.getConfigDir() / "anchors.json";
+    if (mAnchors.loadFromFile(anchorsPath, anchorsError)) {
+        self.getLogger().info(
+            "FastReconnect: anchors loaded for 1.26.60.4 "
+            "(connectToThirdPartyServer slot {}, addresses verified against "
+            "libminecraftpe.so executable mappings)",
+            mAnchors.resolved().connectToThirdPartyServerSlot
+        );
+    } else {
+        self.getLogger().warn("FastReconnect: {}", anchorsError);
+    }
+    manager.setAnchors(&mAnchors);
+    ReconnectHooks::getInstance().setAnchors(&mAnchors);
+    // 畫面名 provider：由 ReconnectHooks 用 anchors 嘅 getTopScreenName 讀。
+    manager.setScreenNameProvider([](void* clientInstance) {
+        return ReconnectHooks::getInstance().getTopScreenName(clientInstance);
+    });
+
     if (!mConfig.lastServerHost.empty()) {
         manager.setLastServer(ServerInfo{mConfig.lastServerHost, mConfig.lastServerPort, ""});
     }
@@ -64,12 +88,14 @@ bool FastReconnectMod::enable() {
     self.getLogger().info("Config message: {}", mConfig.message);
     self.getLogger().info(
         "Auto-reconnect: delay={}s maxAttempts={} reconnectOnKick={} "
-        "target={}:{} (v2: update hook + disconnect detection, connect TODO)",
+        "target={}:{} connectAvailable={} (v3: update hook + screen-based "
+        "disconnect detection + BeDD-anchored connectToThirdPartyServer)",
         mConfig.delaySeconds,
         mConfig.maxAttempts,
         mConfig.reconnectOnKick,
         mConfig.lastServerHost.empty() ? std::string("<not configured>") : mConfig.lastServerHost,
-        mConfig.lastServerPort
+        mConfig.lastServerPort,
+        mAnchors.connectAvailable()
     );
 
     // disable() 嗰陣 reset() 會清咗 mLastServer，enable() 要由 Config 還原返，

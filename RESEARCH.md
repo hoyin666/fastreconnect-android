@@ -1,4 +1,4 @@
-# FastReconnect Android v2 — 研究筆記
+# FastReconnect Android v3 — 研究筆記
 
 寫 v2 嗰陣對返嘅每一個來源，同埋未解決嘅不確定位。
 全部聲稱「已驗證」嘅嘢，下面都有檔案路徑 / commit / 行數級數嘅出處；
@@ -292,3 +292,508 @@ Signature.cpp `22010e3c`）
   冇改任何 API 呼叫、冇改結構；CMake 淨係改版本號。
   唯一變數同 v2 一樣：`build.yml` 已經係 `setup-android@v4`，
   Push 嗰陣唔好經 API 改 workflow 檔（Repo 上面已經係 v4，唔使改）。
+
+---
+
+# v3 新增（2026-12-19）
+
+上面第 1–7 節係 v2 / v2.1 嘅研究，全部保留。下面係 v3 搵到嘅嘢。
+
+## 8. 核心發現：BeDD 嘅 GameAnchors 可以解出全部 join 函數
+
+Repo：https://github.com/LiteLDev/BeDD
+（LiteLDev 官方測試工具，Bedrock Deep Dive；唔係第三方 mod）
+檔案：`android/GameAnchors.cpp`、`android/GameAnchors.h`、
+`android/BeddGameOps.cpp`、`android/BeddAndroidMod.cpp`、
+`android/BeddRpc.cpp`（全部經 GitHub API 唯讀讀返，冇 clone 落嚟 build、
+冇 copy 佢嘅 code 入 v3——v3 只係用佢公開咗嘅方法同函數簽名，
+自己寫返個讀 JSON 嘅 loader）
+
+### 8.1 方法：結構分析，唔係估數字
+
+`resolveGameAnchors()`（`GameAnchors.cpp`）喺遊戲行緊嗰陣，
+直接分析載入咗嘅 `libminecraftpe.so`：
+
+1. **RTTI 主 vtable**：由 typeinfo 名（例如 `"14ClientInstance"`，
+   即係 mangled 名 `14ClientInstance`）搵出每個類嘅主 vtable，
+   再讀出成個 vtable 嘅 slot 清單。呢個係版本無關嘅做法——
+   只要個二進制仲有 RTTI（Bedrock 一直都有），就搵得到。
+2. **`connectToThirdPartyServer`**（第 3d 節）：先搵
+   `_startExternalNetworkWorld` 嘅 slot（由 mangled 名
+   `ZN14ClientInstance26_startExternalNetworkWorld` 喺 `.rodata`
+   搵出嚟嘅 vtable 再 xref），再喺 ClientInstance vtable 入面
+   搵**唯一一個**用 `LDR x?, [x0, #extVoff]; BLR` 經嗰個 slot
+   間接呼叫嘅函數——嗰個就係 `connectToThirdPartyServer`。
+   唔係數 header 嘅 virtual 函數次序，唔會受版本加減函數影響。
+3. **`requestLeaveGame` / `requestLeaveGameAsync`**（第 3a / 3b 節）：
+   由 `.rodata` 入面嘅描述字串搵 xref：
+   `"requestLeaveGameAsync"`、
+   `"virtual void ClientInstance::requestLeaveGame(bool, bool)"`。
+   引用呢啲字串嘅函數，再對返佢喺 vtable 邊個 slot。
+4. **`isLeaveGameDone`**（第 3c 節）：由 `Level::isLeaveGameDone`
+   嘅 forwarder 結構認出嚟（一個 2 條指令嘅 forwarder，或者
+   內聯咗、會 virtual-call `Level::isLeaveGameDone` 嘅細函數）。
+5. **`getTopScreenName`**（第 4c 節）：由 `"pause_screen"` 字串嘅
+   xref 鏈認出嚟（長、短兩個 caller，再抽出 `SceneStack` 嘅
+   vtable offset，最後搵嗰個經 SceneStack 攞 top screen 名嘅函數）。
+6. **`update`**（第 4a 節）：由 `"textures/ui/pointer"` 字串嘅 xref 認出嚟。
+7. 全部結果都要**唯一**（expected 1 candidate / 1 slot），
+   唔唯一就記入 `errors`，唔會估一個出嚟。
+
+### 8.2 `canJoin` 嘅條件（`GameAnchors.cpp` 尾段）
+
+```cpp
+out.canJoin = out.canHookUpdate && out.isValidCodePtr(out.ciRequestLeaveGameVa)
+           && out.isValidCodePtr(out.ciIsLeaveGameDoneVa)
+           && out.isValidCodePtr(out.ciConnectToThirdPartyVa)
+           && out.isValidCodePtr(out.ciGetTopScreenNameVa)
+           && out.isValidCodePtr(out.ciIsInGameVa);
+```
+
+即係 BeDD 話 `canJoin=true` 嗰陣，上面五個函數嘅地址已經喺
+真實二進制上面解咗出嚟、而且落喺 `.text` 範圍入面。
+v3 嘅 `Anchors::loadFromFile` 要求 `canJoin=true`（如果份 JSON 有呢個欄位），
+再加自己嘅檢查（版本、對齊、可執行映射、cross-check）。
+
+### 8.3 數字點樣攞出嚟：`toJson()`（唔係 log）
+
+- `GameAnchors::toJson()`（`GameAnchors.cpp` 第 6817 行起）輸出成份詳細 JSON，
+  入面有（已逐個 key 核對）：
+  - `join.connectToThirdPartyServer_slot` / `join.connectToThirdPartyServer_rva`
+  - `join.requestLeaveGame_slot` / `join.requestLeaveGame_rva`
+  - `join.isLeaveGameDone_slot` / `join.isLeaveGameDone_rva`
+  - `join.startExternalNetWorld_slot` / `join.startExternalNetWorld_rva`
+  - `world_slot.ciUpdate_slot` / `world_slot.ciUpdate_rva`
+  - `world_slot.getLocalPlayer_slot` / `world_slot.getLocalPlayer_rva`
+  - `world_slot.getTopScreenName_slot` / `world_slot.getTopScreenName_rva`
+  - `world_slot.isInGame_slot` / `world_slot.isInGame_rva`
+  - `world_slot.isShowingMenu_slot` / `world_slot.isShowingMenu_rva`
+  - 仲有 `vtables.ClientInstance`（RVA）等。
+  - RVA 係相對於 load bias 嘅 `"0x..."` 字串（`formatHexRva`）。
+- `toSummaryJson()`（第 6793 行起）淨係得 boolean + errors，**冇數字**——
+  所以齋睇 log 係攞唔到地址嘅。
+- 攞詳細 JSON 嘅途徑：BeDD 嘅 WebSocket RPC
+  （`BeddRpc.cpp` 第 801 行：`resp["anchors"] = state->callbacks.getAnchorsDetail()`，
+  即係 `BeddGameOps::getAnchorsJson()` → `toJson()`；
+  第 345 行嗰個係 summary，只有 boolean）。
+  要有一個 WebSocket client 連去 BeDD 模組開嘅本地 port 先攞到。
+- BeDD 模組開 Game 嗰陣 log 嗰行（`BeddAndroidMod.cpp` 第 1722 行起）
+  淨係印 `join={}`、`errors={}` 等 boolean——用嚟確認 `canJoin` 係咪 true，
+  唔係攞數字嘅途徑。
+- 離線途徑：`GameAnchors.h` 有
+  `resolveGameAnchorsFromFile(std::string const& elfPath)`
+  （要定義 `BEDD_OFFLINE_ELF_LOADER` 先編譯到），
+  可以喺電腦上面直接分析一個 `.so` 檔，唔使開 Game。
+  但係 Repo 入面搵唔到現成嘅 CLI 會叫佢（GitHub code search
+  `BEDD_OFFLINE_ELF_LOADER` 淨係得 `GameAnchors.h` / `.cpp` 兩個結果），
+  要自己寫一個細嘅 host main 去叫佢先用得。
+
+### 8.4 版本支援：1.26.70.3 係未測試範圍，唔係唔支援
+
+- BeDD README 話支援 Minecraft Bedrock **1.26.10–1.26.60**，
+  預設模組係 **1.26.60**。1.26.70.3 超出呢個範圍。
+- 但係喺 `BeddAndroidMod.cpp` / `BeddGameOps.cpp` 入面搵唔到
+  任何版本閘（搜尋 `26.60` / `26.70` / `mc_version` / `gameVersion` /
+  `isSupported` 全部 0 結果）：個模組唔會因為版本唔啱而拒絕運行；
+  anchor 解析器本身係結構分析，唔係寫死版本數字。
+- 即係話：喺 1.26.70.3 上面跑 BeDD，結果只有兩個可能——
+  `canJoin=true`（解得到，數字就係真憑實據）或者 `canJoin=false`
+  加 `errors`（某個結構認唔到，唔會估）。兩個結果都係有用嘅答案，
+  唔會靜靜哋俾錯數字。
+- 風險位：如果 1.26.70 嘅某個結構改咗（例如
+  `connectToThirdPartyServer` 唔再經 `_startExternalNetworkWorld`
+  間接呼叫），第 3d 節會認唔到，`canJoin` 會係 false。
+  呢個情況下一步係離線解析 + 手動對（見第 14 節），唔係估。
+
+## 9. BeDD join op 嘅實際呼叫方式（v3 照跟）
+
+檔案：`android/BeddGameOps.cpp`（經 GitHub API 唯讀讀返）
+
+### 9.1 函數簽名（第 34–87 行）
+
+```cpp
+using CiBoolFn                    = bool (*)(void* ci);
+using CiRequestLeaveGameFn        = void (*)(void* ci, bool switchScreen, bool b2);
+using CiGetTopScreenNameFn        = McLibcxxString (*)(void* ci);
+using CiConnectToThirdPartyServerFn = void (*)(void* ci, McLibcxxString const* host, int port);
+```
+
+- `connectToThirdPartyServer` 嘅 host 係**傳指標**（即係 `std::string const&`），
+  唔係傳值。v3 嘅 `Anchors::ConnectToThirdPartyServerFn` 照跟呢個。
+- `requestLeaveGame` 係 `(ci, bool, bool)`；BeDD 嘅 leave op 係咁叫：
+  `requestLeaveGame(ci, true, false)`（第 1221 行）。
+
+### 9.2 `McLibcxxString`（第 76–84 行）同 `buildConstMcString`（第 279 行起）
+
+24-byte libc++ `std::string`，`static_assert(sizeof(...) == 24)`。
+v3 嘅 `McString.h` 照呢個佈局寫（SSO ≤ 22 字元：`bytes[0] = size << 1`，
+內容由 `bytes + 1` 開始；長字串：`words[0] = ((size + 16) & ~1) | 1`、
+`words[1] = size`、`words[2] = 借用嘅 c_str()` 指標）。
+目標 host 通常短過 22 字元（`mc.lincubby.com` 係 15 字元），行 SSO。
+
+### 9.3 `callGetTopScreenName`（第 229 行起）
+
+- 以值回傳 `McLibcxxString`；SSO 嗰陣 `(words[0] & 1) == 0`，
+  長度 `(words[0] & 0xFF) >> 1`，內容 `words + 1`；
+  長字串嗰陣 `words[1]` 係長度、`words[2]` 係指標，copy 之後用
+  `libminecraftpe.so` 嘅 operator delete（`_ZdlPv`，dlsym 搵，
+  搵唔到就用 `std::free`）free 返。v3 嘅 `readReturnedMcString` 照跟。
+- 畫面名通常短過 22 字元（`"disconnect_screen"` 係 17 字元），行 SSO。
+
+### 9.4 connect 嗰下係點叫（第 1234–1236 行）
+
+```cpp
+McLibcxxString mcHost;
+buildConstMcString(host, mcHost);
+reinterpret_cast<CiConnectToThirdPartyServerFn>(a.ciConnectToThirdPartyVa)(ci, &mcHost, port);
+```
+
+- 直接用**絕對地址**（`ciConnectToThirdPartyVa`）叫，唔係經 vtable slot。
+  v3 照跟：`Anchors` 計出絕對地址就直接 call，唔使理 slot 係幾多。
+  （slot 數字只係寫入 log 做參考。）
+- 唔會先熄 disconnect 畫面，唔會 check `isReadyToReconnect`——
+  BeDD 嘅 join op 根本冇呢兩個步驟。Windows 版有，
+  但係 BeDD 證明咗唔做呢兩步都連得到（佢嘅 join op 就係咁設計）。
+  v3 照 BeDD 嘅做法：只用 `isLeaveGameDone` 做 readiness 門檻。
+
+### 9.5 一定要喺 game thread 叫（`runOnGameThread`，第 752 行起）
+
+BeDD 將 join op 排入一個 task queue，由 `ClientInstance::update`
+嘅 hook 喺 game thread 執行。v3 嘅 `tryConnect()` 已經係喺
+update detour 入面發生，即係 game thread，符合呢個要求。
+**唔可以**喺另外開嘅 thread / timer thread 直接叫 connect。
+
+### 9.6 `isLoadingScreenName`（第 260 行起）
+
+BeDD 用嚟判斷畫面係咪 loading 畫面嘅 token：
+`loading`、`splash`、`cubemap`、`progress_screen`、`screen_loading`、
+`world_loading`（轉小寫之後 substring 比對）。
+v3 嘅 `ReconnectManager::isLoadingScreen` 用同一組 token。
+
+## 10. vtable slot 矛盾嘅結論：唔使解決，因為唔用 header 數字
+
+v2 研究嗰陣發現嘅矛盾（見對話摘要）：
+- BedrockTools `Core.hpp` 話 `ClientInstance::UpdateSlot = 11`，
+  而 LeviLamina 主分支（2026-12-01）`IClientInstance.h` 數出嚟
+  `update` 係第 23 個，`connectToThirdPartyServer` 第 327 個。
+- 兩個來源都唔可以直接信：BedrockTools 嗰個可能唔係 `IClientInstance`
+  嘅主 vtable；LeviLamina 主分支可能唔對應 1.26.70。
+
+v3 嘅結論：**呢個矛盾唔使解決**，因為 BeDD 嘅方法完全唔依賴
+header 數出嚟嘅 slot——佢係由二進制本身嘅結構解出嚟。
+BeDD 解出嚟嘅 `ciUpdateSlot` 本身就會話俾我哋知真相：
+- 如果係 11，即係 BedrockTools 啱，LeviLamina 主分支唔對應 1.26.70；
+- 如果係 23，即係 BedrockTools 嗰個 vtable 唔係主 vtable。
+無論邊個答案，v3 都唔會用 header 數字去 call 任何嘢。
+唯一仲要記住嘅係：**唔好將 LeviLamina header 數出嚟嘅 327
+當做 `connectToThirdPartyServer` 嘅 slot**——嗰個數字未經證實，
+v3 亦唔會用佢（v3 用絕對地址，唔用 slot）。
+
+## 11. 自己離開 vs 伺服器斷連：收窄範圍後嘅決定
+
+用戶 2026-12-19 收窄咗 v3 嘅分辨範圍：**只分「自己離開」同「伺服器斷連」**。
+其他分辨（例如本地世界 vs 伺服器世界）唔係今次重點，
+唔好為咗佢哋拖慢或者加複雜嘢。
+
+### 11.1 決定咗嘅方法：畫面名（Deciding 階段）
+
+- 斷線之後（`localPlayer` 由 non-null 變 null），唔即刻決定：
+  每 tick 讀 `getTopScreenName`，最多等 1 秒。
+- 畫面名有 `"disconnect"`（case-insensitive substring）→ 伺服器斷連
+  （被 kick / timeout / 伺服器重開）→ 排程重連。
+- 畫面名係實畫面但係唔係 disconnect（例如 `start_screen` /
+  `play_screen`）→ 自己離開 / 玩完本地世界 → 唔重連。
+- 1 秒內都讀唔到實畫面（loading 畫面 / 讀唔到）→ 唔重連（fail closed）。
+- 呢個方法順便處理埋本地世界退出嗰個情況（退出本地世界唔會出
+  disconnect 畫面），雖然佢唔係今次範圍——因為唔使額外 code，
+  唔會拖慢或者加複雜嘢，所以照用；README 已經寫明呢點。
+
+### 11.2 點解唔用 `requestLeaveGame` hook 做決定
+
+- v3 有裝一個 log-only 嘅 `requestLeaveGame` hook，但係 v3.0 唔用佢嚟決定。
+- 原因：**未驗證伺服器斷線嗰陣遊戲內部會唔會都行經 `requestLeaveGame`**。
+  如果會，呢個訊號就分唔到「自己離開」同「伺服器斷連」，
+  用咗佢反而會漏咗應該重連嘅情況。
+- 實測驗證方法（README 第 5 步）：對比手動離開同伺服器斷線兩種情況嘅 log，
+  睇 `requestLeaveGame called` 喺邊種情況出現。
+  如果只係喺手動離開嗰陣出現，v3.1 可以用佢做第二重訊號；
+  如果兩種情況都有，就唔可以用。
+
+### 11.3 點解唔用 `DisconnectFailReason`
+
+- Windows 版靠 Hook `ClientNetworkHandler::onDisconnect` /
+  `ClientInstance::flagDisconnectionAndNotify` 攞 reason，
+  再用 `InternalUserLeaveGameAttempted` 嚟分自己離開。
+- Android 呢邊：BedrockTools 成個 repo 搜尋 `onDisconnect` /
+  `flagDisconnectionAndNotify` 係 0 結果（得 `ClientNetworkHandlerHandleSetTitle` /
+  `ClientNetworkHandlerHandleText`）；BeDD 嘅 anchors 亦冇呢兩個函數
+  （`GameAnchors.h` 嘅 join anchors 得 requestLeaveGame / isLeaveGameDone /
+  connectToThirdPartyServer / getTopScreenName / isInGame）。
+- 所以「攞真正 reason」呢條路喺 Android 1.26.70.3 係死路，
+  除非有人做一次完整嘅反編譯去搵 `onDisconnect` 嘅 signature——
+  嗰個工作量大過成個 v3，唔係今次範圍。
+
+### 11.4 接受咗嘅限制：分唔到斷連嘅細類
+
+- 被 kick 同 timeout 喺 v3 都係當 Unknown 處理，兩者都會重連
+  （`reconnectOnKick=true` 嗰陣）。
+- `reconnectOnKick=false` 喺 v3 仍然做唔到，因為分唔到 kick 同 timeout。
+  呢個係收窄範圍之後接受咗嘅限制，README 已經寫明。
+
+## 12. 迂迴做法：`minecraft://connect` deep link（Plan B，未驗證）
+
+### 12.1 有咩公開來源
+
+- Microsoft Learn（Minecraft 官方文件）：`minecraft://connect` 係官方
+  deep link，可以連去指定伺服器（參數包括 server address / port；
+  亦有 `minecraft://?addExternalServer=<name>|<address>:<port>`，
+  但係嗰個只係加伺服器入列表，唔係即刻連）。
+- LeviLauncher 文件（`levimc.org/LeviLauncher/reference/quick-launch-uri`）：
+  Quick Launch URI 包括 `minecraft://connect/?serverUrl=<address>&serverPort=<port>`，
+  可以由外部程式叫 LeviLauncher 啟動 Minecraft 並連去伺服器；
+  文件亦話 LeviLauncher 會處理 `minecraft://` link
+  （Android 會將 LeviLauncher 列為可以開呢類 link 嘅 App 之一）。
+- Mojira（Minecraft 官方 bug tracker）有報告話
+  `minecraft://connect?serverUrl=...&serverPort=...` 喺 Android
+  上面可以直接開始連線。
+- 技術上，Preloader 嘅 `ModContext` 有提供 JavaVM
+  （LeviLamina 文件 Mod API 頁：`load(ll::mod::ModContext &context)`，
+  `NativeMod::getJavaVM()`），所以原生 Mod 理論上可以用 JNI
+  發一個 `ACTION_VIEW` Intent 去叫呢個 URI，唔使估任何遊戲地址。
+
+### 12.2 點解只係 Plan B
+
+- **未驗證最關鍵嘅一點**：遊戲已經開緊、停喺 disconnect 畫面嗰陣，
+  發呢個 Intent 會唔會真係連去伺服器——定係只係將遊戲帶返去前景、
+  或者重啟成個遊戲、或者靜靜哋失敗。
+  Microsoft 文件亦有警告 deep link 有機會靜默失敗，行為因遊戲狀態而異。
+- **零-code 手動測試**（唔使寫任何 code 都試到）：
+  喺電話上面，開住 Minecraft 停喺 disconnect 畫面（或者主畫面），
+  再喺瀏覽器 / 任何 App 開一條 link
+  `minecraft://connect/?serverUrl=mc.lincubby.com&serverPort=19132`，
+  睇下會唔會直接連入伺服器。如果得，Plan B 就係可行；
+  如果唔得（例如只係帶返遊戲去前景、或者重開遊戲），Plan B 就係死路。
+- Plan A（BeDD anchors + 直接 call）嚴格好過 Plan B：
+  唔使經過系統 intent 解析、唔使離開遊戲、唔會重啟遊戲。
+  所以 Plan B 只係留返做後備，唔會喺 BeDD 行得通嗰陣用佢。
+
+## 13. 查過嘅死路清單（v3 更新）
+
+| 查過嘅嘢 | 結果 |
+|---|---|
+| GitHub code search `connectToThirdPartyServer`（全站） | 得 LeviLamina header、舊版 Windows 客戶端 header、FastReconnect 本身；**冇第二個已發佈嘅 Android mod 叫過呢個函數** |
+| GitHub code search `isReadyToReconnect` / `ThirdPartyServer` / `ClientInstance vtable` | 同上，冇 Android 來源 |
+| GitHub code search `requestLeaveGame android signature` / `DisconnectScreenController android` | 冇可用嘅 Android signature；最接近係 `LiteLDev/BeDD` 嘅 `GameAnchors.cpp`（即係第 8 節嘅方法） |
+| BedrockTools 1.5.18 成個 repo | `onDisconnect` / `flagDisconnectionAndNotify` / `connectToThirdPartyServer` / `getScreenName` / `isReadyToReconnect` 全部 0 結果（v2 已經查過，v3 再確認） |
+| `gamelist1990/BedrockDynamicSDK` `data/1.26.70.3/windows-x64/classes/ClientInstance.json` | 得 14 個 symbol，冇 `connectToThirdPartyServer`；標明 `status: candidate`、`runtime_verified: false`；冇 Android 版資料 |
+| LeviLamina 主分支 `IClientInstance.h` 數 slot（update 23、connectToThirdPartyServer 327） | 數字未經證實，唔可以直接用（見第 10 節）；BeDD 唔依賴佢 |
+| BedrockTools `ClientInstance::UpdateSlot = 11` | 同 header 數字矛盾，未解決，但係 v3 唔需要解決（見第 10 節） |
+| 估 pattern / offset / vtable slot / mangled 名 | 一律唔做（v2 抄漏一個 `?` 已經證明咗估嘅代價） |
+
+## 14. 未完成清單 + 下一步
+
+### 14.1 v3 而家嘅狀態（誠實版）
+
+- [x] 研究：搵到可信嘅連線方法（BeDD anchors + 直接 call），有齊來源。
+- [x] Code：`starter-v3/` 寫好咗（版本 0.3.0），邏輯完整，fail closed。
+- [ ] **anchors.json 嘅數字：未攞到。** 冇有效 anchors 之前，v3 唔會真連。
+- [ ] **未編譯驗證**：未 Push 上 GitHub，未跑過 GitHub Actions Build。
+      （Code 係對返 v2.1 嘅寫法同 BeDD 嘅簽名寫，應該編譯到，
+      但係未經證實。第一次 Build 綠色唔等於實測成功。）
+- [ ] **未實測**：README「點樣測試」第 1–5 步全部未做過。
+
+### 14.2 下一步（按次序）
+
+1. **攞 anchors.json**（方法 A，README 有詳細步驟）：
+   喺電話上面裝 BeDD Android `.levipack`，開 Game 睇 log 嘅
+   `BeDD GameOps hooked ... join={} ...`。
+   - `join=true` → 用 WebSocket RPC 攞 `toJson()` 詳細數字，
+     加 `"mcVersion": "1.26.70.3"`，存做 `anchors.json`，
+     放喺 FastReconnect 嘅 config 目錄。
+   - `join=false` → 睇 `errors` 有幾多、係邊幾項認唔到，
+     再決定係咪轉方法 B。
+   - 注意：BeDD 嘅 source 喺今次研究入面只係用純文字閱讀嚟對來源，
+     冇 build、冇 copy、冇跑過——因為有執行風險檢查。
+     喺電話上面裝官方 Release 嘅 `.levipack`（唔係由 source build），
+     或者喺電腦上面 build 佢嘅離線解析器，兩個動作都要用戶另外批准先做。
+2. **Push v3 上 GitHub**（用戶批准先）：14 個檔案 + 新增檔案，
+   唔包括 `.github/workflows/build.yml`（Repo 上面已經係 v4）。
+   開每 1 分鐘 Build 監察，綠色 / 紅色先通知，之後自動停。
+3. **實測**（README 第 1–5 步）：重點係第 3 步（自己離開唔重連）
+   同第 5 步（requestLeaveGame 喺邊種情況出現）。
+4. **如果 BeDD 喺 1.26.70.3 上面 `canJoin=false`**：
+   - 先試方法 B（離線解析器 + 由電話抽出 `libminecraftpe.so`，
+     幾百 MB；要寫一個細嘅 host main 去叫
+     `resolveGameAnchorsFromFile`，再加 BeDD 嘅 build 依賴）。
+   - 如果方法 B 都認唔到（例如 1.26.70 改咗 `connectToThirdPartyServer`
+     嘅 call 結構），下一步係用 Ghidra / IDA 手動反編譯
+     `libminecraftpe.so`，搵返呢個函數——預計要幾日，
+     成功機會中等（函數本身一定存在，問題係搵唔搵到唯一識別方法）。
+   - 同時可以試 Plan B（第 12 節嘅 deep link 手動測試），
+     嗰個唔使任何反編譯，十分鐘就知得唔得。
+5. **v3.1 候選**（睇實測結果先決定）：
+   - 如果 `requestLeaveGame` 證明只喺手動離開嗰陣叫，用佢做第二重分辨訊號。
+   - 如果 `isLeaveGameDone` 做 readiness 門檻唔夠（連得太早失敗），
+     再諗點樣搵 `isReadyToReconnect`（而家冇 anchor，係硬仗）。
+   - 如果畫面名分辨喺實測有問題（例如 disconnect 畫面名唔係預期嗰個），
+     用實測 log 到嘅真實畫面名去修正。
+
+---
+
+## 15. 轉做 1.26.60.4（2026-12-19）：BeDD 喺 1.26.70.3 解唔到，喺 1.26.60.4 解到
+
+### 15.1 實測結果
+
+- **1.26.70.3 實例**（2026-12-19 13:40 HKT，用戶 Logcat）：
+  `BeDD GameOps unavailable: ClientInstance::update anchor unresolved
+  (resolveMs=79.7 errors=9)`。BeDD 0.1.0 喺呢個版本解唔到 anchors，
+  `canJoin=false`。呢個結果同第 8.4 節嘅預期一致（官方話支援到 1.26.60，
+  1.26.70.3 係未測試範圍），只係之前唔知係解唔到。
+- **1.26.60.4 實例**（2026-12-19 13:52 HKT，用戶 Logcat）：
+  `BeDD GameOps hooked ClientInstance::update (resolveMs=1265.0 world=true
+  slot=true look=true timescale=true join=true settings=true input=true
+  action=true button=true ui=true send=true tap=true stack=true
+  ciusHook=true errors=0)`。`join=true`、`errors=0`，全部 true。
+- **攞詳細數字**：Pydroid 3 跑純標準庫 script
+  (`get-bedd-anchors-stdlib.py`，唔使裝 `websockets`)，連去
+  `ws://127.0.0.1:29132/v1?token=<當次 BEDD_ENDPOINT 嘅 token>`，
+  送 `{"id": 1, "op": "symbols"}`——`BeddRpc.cpp` 入面 `op == "symbols"`
+  嗰陣會回傳 `resp["anchors"] = getAnchorsDetail()`，即係 `toJson()`。
+  （token 每次開 Game 都會變，唔好重用舊嗰個；瀏覽器連唔到，
+  因為 BeDD 預設唔接受瀏覽器嘅 Origin header。）
+  攞返嚟嘅 `anchors` 加咗頂層 `"mcVersion": "1.26.60.4"`，
+  存做 `starter-v3/anchors.json`（原始檔
+  `bedd_anchors_1.26.60.4.json` 原封不動留喺
+  `~/workspace/minecraft-fastreconnect-android/`）。
+  核實過：`features.canJoin=true`、`errors=[]`、
+  `mcpePath` 係 `.../minecraft_libs/1.26.60.4/arm64/libminecraftpe.so`。
+
+### 15.2 攞到嘅關鍵數字（1.26.60.4）
+
+| 欄位 | RVA | slot |
+| --- | --- | --- |
+| `join.connectToThirdPartyServer_rva` | `0x9b81ef8` | 328 |
+| `join.requestLeaveGame_rva` | `0x9b78bf0` | 15 |
+| `join.isLeaveGameDone_rva` | `0x9b7adbc` | 17 |
+| `join.startExternalNetWorld_rva` | `0x9b815a4` | 329 |
+| `world_slot.ciUpdate_rva` | `0x9b7b278` | 24 |
+| `world_slot.getLocalPlayer_rva` | `0x9b7f610` | 31 |
+| `world_slot.getTopScreenName_rva` | `0x9b8f3d4` | 244 |
+| `world_slot.isInGame_rva` | `0x9b8b820` | 157 |
+
+全部 RVA 都係 4-byte 對齊；`Anchors.cpp` 要求嘅必要欄位
+（`mcVersion`、`canJoin`、join 三個 RVA、world_slot 兩個 RVA、
+cross-check 用嘅 `ciUpdate_rva` / `getLocalPlayer_rva`）
+全部齊（已用程式逐項核對過，見下面第 15.4 節）。
+
+### 15.3 Pattern 考證：點解要由 v1.5.18 嗰兩條轉返做 v1.5.13 嗰兩條
+
+v3 原本用嘅兩條 pattern 係 BedrockTools **v1.5.18**（commit
+`590e49e76baca84b993c681a6ce2b55f7b777ed9`）嗰兩條，即係
+1.26.70 / 1.26.71 嗰陣嘅版本。轉去 1.26.60.4 之後，呢兩條就
+唔再係「驗證過」——要查返 BedrockTools 喺 1.26.60 嗰陣用緊邊兩條。
+
+查法：GitHub API 攞 `QYCottage/BedrockTools` 嘅
+`src/sdk/memory/Signatures.cpp` 喺唔同 commit 嘅版本，
+再用程式逐個 token 對。
+
+**邊個版本對應邊個遊戲版本**（`levimod.json` 寫明）：
+- v1.5.13，commit `cc577aa0c1`，2026-11-30：
+  `minecraft_versions: ["1.26.6X.X"]`——即係 1.26.60 呢條線。
+- v1.5.15，commit `6994a1f161`，2026-12-09，
+  提交訊息 `feat: add support for 26.70`：
+  `minecraft_versions: ["1.26.7x.X"]`——即係 1.26.70 呢條線。
+- v1.5.17，commit `4e44324d21`，2026-12-11：Update pattern
+  由長版轉做短版。v1.5.18（`590e49e`）沿用短版。
+
+**逐個 token 對照結果**（全部用程式對，唔係用人眼對）：
+
+- `ClientInstanceUpdate`：
+  - v1.5.13 / v1.5.14 / v1.5.15（即係 1.26.60 同埋加 26.70 支援嗰陣）：
+    48 個 token 長版
+    `? ? ? FC ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9
+    ? ? ? 91 ? ? ? D1 59 D0 3B D5 ? ? ? 52 F5 03 02 2A`。
+  - v1.5.17 / v1.5.18：24 個 token 短版
+    `59 D0 3B D5 ? ? ? 52 F5 03 02 2A 28 17 40 F9 F4 03 01 2A F3 03 00 AA`。
+  - 短版頭 12 個 token 就係長版尾 12 個 token（長版入面 `59`
+    係第 37 個 token，index 36）；短版尾 12 個 token
+    `28 17 40 F9 F4 03 01 2A F3 03 00 AA` 喺 1.26.60 嗰邊
+    冇出現過——1.26.60.4 嗰 12 個 byte 係咩，冇來源講到，
+    所以短版喺 1.26.60.4 有機會 match 唔到。
+- `ClientInstanceGetLocalPlayer`：
+  - v1.5.13 / v1.5.14（1.26.60）：116 個 token。
+  - v1.5.15（加 26.70 支援）/ v1.5.18：128 個 token，
+    頭 116 個 token 同 1.26.60 版**逐字相同（0 個差異）**，
+    尾 12 個 token `C0 03 5F D6 ? ? ? A9 ? ? ? F9` 係
+    `6994a1f161` 嗰陣先加嘅——1.26.60 嗰邊冇，
+    所以 128-token 版喺 1.26.60.4 有機會 match 唔到。
+
+**Adjustment 點嚟**（兩邊一致，唔係估）：
+- v1.5.13 嗰陣 `SignatureDefinition` 得 `{id, pattern}`，冇
+  adjustment 呢個欄位；`resolveAll()` 直接將 pattern match
+  嘅第一個 byte 當做地址，`GameHooks.cpp` 嘅 `hookSignature()`
+  就喺嗰個地址裝 hook——即係話，1.26.60 嗰陣兩條 pattern
+  嘅 adjustment 都係 **0**，matchStart 就係 function 入口。
+- v1.5.18 嘅 `Signatures.cpp` 第 41 行寫明 Update 短版嘅
+  adjustment 係 **-36**，scanner 計 `target = first + adjustment`。
+  短版由 `59` 開始，`59` 喺長版入面係 index 36，
+  即係短版 matchStart = 長版 matchStart + 36，
+  入口 = 短版 matchStart - 36 = 長版 matchStart。
+  兩邊計出嚟係同一個入口，所以長版 adjustment 0 係啱嘅，
+  唔係為咗就數字而改。
+- GLP 喺 v1.5.18 嗰行冇寫 adjustment（預設 0），
+  1.26.60 版亦係 0。
+
+**結論**：v3 嘅 `Signatures.h` 已經轉做 1.26.60 版
+（Update 48 個 token，adjustment 0；GetLocalPlayer 116 個 token，
+adjustment 0），新寫入嘅 pattern 已用程式逐個 token 對返
+BedrockTools v1.5.13（`cc577aa0c1`）原檔，兩條都係逐字相同。
+
+**殘留風險（老實講）**：
+「喺 1.26.60.4 呢個 patch 版上面 match 到、而且解出嚟嘅地址
+同 BeDD 嘅 `ciUpdate_rva` / `getLocalPlayer_rva` 一致」呢點，
+仲要實測先知——BedrockTools 1.5.13 話支援 `1.26.6X.X`，
+但係唔知佢當時係對住 1.26.60.0 定係 .1/.2/.3/.4 邊個 patch 版
+去驗證。Cross-check 本身就係實測嗰陣嘅驗證器：
+- 如果見到 `ClientInstanceUpdate signature not found` /
+  `ClientInstanceGetLocalPlayer signature not found`，即係 pattern
+  問題（match 唔到），hooks 停用，cross-check 根本唔會行。
+- 如果見到 `anchor cross-check FAILED: BeDD ciUpdate_rva resolves
+  to 0x... but the pattern-resolved ClientInstance::update entry
+  is 0x...`，即係 pattern 解到但係同 BeDD 唔一樣（match 錯位，
+  或者份 anchors 唔係呢個二進制）。
+- 兩個情況都係 fail closed，安全，但係唔會連線。唔好估住改，
+  將成句 log 抄返嚟先。
+
+### 15.4 轉版改咗咩（檔案清單）
+
+- `starter-v3/anchors.json`（新增，唔 Push）：BeDD `toJson()` 原文
+  加頂層 `"mcVersion": "1.26.60.4"`；必要欄位已用程式逐項核對齊晒，
+  全部 RVA 非零、4-byte 對齊；原始檔 `bedd_anchors_1.26.60.4.json`
+  原封不動。
+- `src/mod/Anchors.h`：`kExpectedMcVersion` 由 `"1.26.70.3"` 改做
+  `"1.26.60.4"`，相關註解同步改。
+- `src/mod/Signatures.h`：兩條 pattern 轉做 1.26.60 版（見 15.3 節），
+  Update adjustment 由 -36 改做 0；註解寫明來源同埋點解唔用 v1.5.18 版。
+- `src/mod/ReconnectHooks.cpp` / `src/mod/ReconnectManager.cpp` /
+  `src/mod/FastReconnectMod.cpp`：log 訊息同註解入面嘅
+  `1.26.70.3` 改做 `1.26.60.4`。
+- `anchors.example.json`：`mcVersion` 同註解改做 `1.26.60.4`。
+- `starter-v3/.gitignore`（新增）：寫咗 `anchors.json`，防止誤 Push。
+- `README.md`：目標版本、anchors 已攞到（方法、日期、關鍵數字）、
+  測試步驟（包括 cross-check fail 點分辨）、已知限制
+  （1.26.60.4 專用、伺服器接唔接受 1.26.60.4 客戶端未驗證）、
+  Push 清單（`anchors.json` 唔包括）。
+- `CMakeLists.txt` 嘅 `MOD_MINECRAFT_VERSIONS` 係 `["1.26.*"]`，
+  已經覆蓋 1.26.60.4，唔使改。`MOD_VERSION` 維持 0.3.0。
+
+### 15.5 未驗證清單（轉版之後）
+
+- v3 Code 未經編譯驗證（未 Push、未 Build）、未經實測。
+- 兩條 1.26.60 版 pattern 喺 1.26.60.4 上面 match 唔 match 到、
+  cross-check 過唔過到，要實測先知（見 15.3 節殘留風險）。
+- `mc.lincubby.com` 接唔接受 1.26.60.4 客戶端，未驗證——
+  實測入伺服器嗰陣就會知。
+- 上面第 14 節第 4 點「如果 BeDD 喺 1.26.70.3 上面 `canJoin=false`」
+  而家已經有答案：喺 1.26.70.3 係解唔到，轉咗去 1.26.60.4，
+  方法 B（離線解析器）同 Plan B（deep link）暫時唔使做。

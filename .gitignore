@@ -1,9 +1,5 @@
-build*/
-out/
-dist/
-.vs/
-.vscode/.cmake/
-.idea/
-*.zip
-*.so
-*.log
+# anchors.json contains the real BeDD-resolved addresses for one specific
+# game binary (Minecraft 1.26.60.4, this phone's libminecraftpe.so).
+# It is generated per-device/per-version and must NOT be committed to
+# the public repo. The mod reads it from its config folder on the phone.
+anchors.json
